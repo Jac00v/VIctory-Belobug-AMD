@@ -1,29 +1,41 @@
-# VIctory on an RX 7900 XTX
+# Victory Royale | RDNA 4
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
-that runs an Xbox Series title natively on Windows from files the user supplies.
+**An RDNA 4-focused community fork of [VIctory](https://github.com/Marvisak/VIctory), targeting AMD Radeon RX 9000 GPUs.**
 
-## The goal
+This repository builds on [Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD) and the work of VIctory's upstream contributors. The aim here is to measure compatibility, image quality, frame pacing, and performance on RDNA 4 hardware, starting with one Radeon RX 9060 XT system.
 
-**A stable 30 fps or more without ray tracing, then as high a frame rate and as
-low frame times as the PC allows**, on an AMD RX 7900 XTX first and on PCs with
-32 GB (later 16 GB) of RAM.
+This is an experimental compatibility project, not an official PC release or a promise of a particular frame rate. It contains no game files, code, or assets. You need your own copy of the game; the project is not affiliated with or endorsed by the game's developer or publisher.
 
-The way there is **porting, not emulating**: patching the title's renderer so it
-behaves the way a PC renderer does, rather than having the layer watch and copy
-the console's shared memory every frame. Shaders are translated ahead of time
-into a versioned store that is kept between builds. Ray tracing stays optional
-and off by default. The picture comes after the frame rate: texture pop-in and
-lighting that is too bright or too dark when walking indoors are next in line.
+## RDNA 4 test system
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's developer
-or publisher.
+| Part | Test system |
+|---|---|
+| CPU | AMD Ryzen 5 5600X |
+| GPU | AMD Radeon RX 9060 XT, 16 GB |
+| System memory | 32 GB |
+| Operating system | Windows 11 x64 |
 
-## Where it stands (2026-11-26)
+### Current in-game report
 
-Tested on one machine only: Windows 11, Intel i9-12900K, 64 GB RAM, Radeon
-RX 7900 XTX, ray tracing off.
+The first prison scene loads and is playable on the test system. Informal observations are about 18 fps while standing still and 6–10 fps while walking or panning the camera. New areas can take time to finish streaming textures; blur is now much reduced, with some ghosting and occasional visual artifacts remaining. These are single-session observations, not repeatable benchmark results.
+
+## RDNA 4 work plan
+
+1. **Keep a reproducible baseline.** Compare the same scene while standing, walking, and panning; record frame times and the active profile alongside each run.
+2. **Protect rendering correctness.** Change one renderer option at a time and check character details, textures, and other scene elements before keeping a change.
+3. **Find the limiting work.** Separate CPU submission, GPU rendering, shader compilation, and texture streaming costs before tuning them.
+4. **Improve frame pacing and image quality together.** Track camera-motion stutter, ghosting, artifacts, and sharpness while testing resolution and supported upscaling paths.
+5. **Validate on more RDNA 4 systems.** Treat results from the RX 9060 XT as one hardware data point until other RX 9000 GPUs are tested.
+
+Changes are retained only when measurements show a repeatable improvement without new rendering or stability problems.
+
+## How the renderer work fits
+
+**A stable 30 fps or more without ray tracing is a long-term goal, not a result on the RDNA 4 test system.** The route is **porting, not emulating**: patching the title's renderer so it behaves more like a PC renderer instead of having the layer watch and copy console shared memory every frame. Shaders are translated ahead of time into a versioned store kept between builds. Ray tracing stays optional and off by default. Texture pop-in, lighting changes, and frame pacing remain active work.
+
+## Baseline results from the parent fork (not RDNA 4 results)
+
+The measurements below come from Belobug's parent fork on one Windows 11 system with an Intel i9-12900K, 64 GB RAM, and Radeon RX 7900 XTX, with ray tracing off. They are reference results only; they were not measured on the RX 9060 XT test system above.
 
 | | |
 |---|---|
@@ -76,11 +88,10 @@ model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
 tools, and your own dump of the title.
 
 ```powershell
-git clone https://github.com/avatarmanz/VIctory-7900XTX
-cd VIctory-7900XTX
-copy victory.example.toml victory.toml      # then set your paths, outside this folder
-cargo build --locked --profile diag -p victory --features diagnostics
-scripts\play.ps1 -Exe <path of your copy's executable>
+git clone https://github.com/space-de/Victory-Royale.git
+cd Victory-Royale
+Copy-Item victory.example.toml victory.toml # edit local paths; keep this file private
+.\scripts\play.ps1 -Exe "C:\path\to\game_scarlett_master.exe" -Build release -Console series-s
 ```
 
 `scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
@@ -152,7 +163,9 @@ commits taken from elsewhere name the commit and its author.
 - **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
   cube gradients, sparse textures.
 - **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**:
-  the ambient light idea, pipeline workers, and work by romainhedouin.
+  the starting point for this fork, its AMD renderer work and performance
+  measurements, the ambient light idea, pipeline workers, and work by
+  romainhedouin. Its RX 7900 XTX results above are not results for RDNA 4.
 - **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**.
 - **[myokex/victory-amd](https://github.com/myokex/victory-amd)**: the guard over
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
@@ -160,7 +173,11 @@ commits taken from elsewhere name the commit and its author.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
   title behaves under another layer; no code of it is here.
-- This fork's changes were made with [Claude Code](https://claude.com/claude-code).
+- The Belobug source repository credits [Claude Code](https://claude.com/claude-code)
+  for its original changes. The RDNA 4 branding, test notes, launcher adjustment,
+  and titlebar label in this fork were prepared with Codex.
+- The optional PC FidelityFX path uses AMD's signed components from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK).
 
 ## License
 
