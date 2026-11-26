@@ -47,4 +47,3 @@ if ($discarded) {
 $Exe = (Resolve-Path $Exe).Path
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
 try { & $victory run --console $Console $Exe --execute } finally { Pop-Location }
-
