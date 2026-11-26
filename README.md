@@ -153,4 +153,40 @@ In short; the reasons and the measurements are in [docs/findings.md](docs/findin
 ## Credits
 
 This is a tree of other people's work with more on top. The history is kept, and
-commits taken from elsewh
+commits taken from elsewhere name the commit and its author.
+
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+  contributors: the loader, the runtime services, the Direct3D 12 back end and
+  the shader recompiler.
+- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the fork
+  this one started from, and the people whose pull requests it carries.
+- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
+  cube gradients, sparse textures.
+- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**:
+  the starting point for this fork, its AMD renderer work and performance
+  measurements, the ambient light idea, pipeline workers, and work by
+  romainhedouin. Its RX 7900 XTX results above are not results for RDNA 4.
+- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**:
+  render-target rebind work and shader corrections noted for review in
+  [the source comparison](docs/findings.md).
+- **[myokex/victory-amd](https://github.com/myokex/victory-amd)**: the guard over
+  every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
+  reads into title memory.
+- **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
+  title behaves under another layer; no code of it is here.
+- The Belobug source repository credits [Claude Code](https://claude.com/claude-code)
+  for its original changes. The RDNA 4 branding, test notes, launcher adjustment,
+  and titlebar label in this fork were prepared with Codex.
+- The optional PC FidelityFX path uses AMD's signed components from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK).
+
+The technical notes in [docs/findings.md](docs/findings.md) compare the source
+forks above and record current experiments. Performance measurements are
+identified with the fork and hardware they came from; upstream results are not
+presented as measurements from this RDNA 4 system.
+
+## License
+
+GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not
+covered is named in [docs/asset-policy.md](docs/asset-policy.md).
