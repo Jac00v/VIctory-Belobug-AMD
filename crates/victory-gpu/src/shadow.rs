@@ -1504,9 +1504,20 @@ fn spin(there: impl Fn() -> bool) {
     }
 }
 
-/// How many threads are kept for [`wide`].
+/// How many threads are kept for [`wide`]: a quarter of the logical CPUs by
+/// default, or `VICTORY_WIDE_THREADS` (2 to 16). Refreshes and the landing
+/// of what shaders wrote run here; on a CPU with many threads the default
+/// left most of them idle.
 fn wide_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        let default = std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6);
+        std::env::var("VICTORY_WIDE_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default)
+            .clamp(2, 16)
+    })
 }
 
 fn workers() -> &'static Workers {

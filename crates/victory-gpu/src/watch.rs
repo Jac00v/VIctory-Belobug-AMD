@@ -170,6 +170,28 @@ impl Notes {
         self.read(shard_of(page)).parts_since(page, taken)
     }
 
+    /// [`Notes::parts_since`] for pages in the order given: pages of one part
+    /// are looked at under one hold of it. A refresh asks about thousands of
+    /// pages a frame, in page order, so taking the part's lock again for each
+    /// page was nearly all of the waiting here.
+    fn parts_since_many(&self, pages: &[(usize, u64)]) -> Vec<u16> {
+        let mut parts = vec![0; pages.len()];
+        let mut at = 0;
+        while at < pages.len() {
+            let shard = shard_of(pages[at].0);
+            let mut end = at + 1;
+            while end < pages.len() && shard_of(pages[end].0) == shard {
+                end += 1;
+            }
+            let shard = self.read(shard);
+            for (part, &(page, taken)) in parts[at..end].iter_mut().zip(&pages[at..end]) {
+                *part = shard.parts_since(page, taken);
+            }
+            at = end;
+        }
+        parts
+    }
+
     /// The notes of pages `[first, last)` in page order, `each` of them
     /// until it says no: whether it never did. A part at a time.
     fn each(&self, first: usize, last: usize, mut each: impl FnMut(usize, u64) -> bool) -> bool {
@@ -294,7 +316,7 @@ impl Held<'_> {
 /// 4 KiB, in the same order.
 pub(crate) fn parts_written(pages: &[(usize, u64)]) -> Vec<u16> {
     let j = journal();
-    pages.iter().map(|&(page, taken)| j.notes.parts_since(page, taken)).collect()
+    j.notes.parts_since_many(pages)
 }
 
 /// Numbers the askings; 0 is "never". Counted up with the journal held
@@ -3341,9 +3363,13 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
             return;
         }
     }
-    {
+    let first = at / BLOCK;
+    let last = end.div_ceil(BLOCK);
+    // As `writing`: no block can be guarded where no protected bit is set, so
+    // the exclusive lock and its walk are needed only where one is.
+    if PROTECTED.any(first, last) {
         let g = guards();
-        let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
+        let guarded = g.protected.range(first..last).count() as u64;
         if pages {
             WRITTEN[2].fetch_add(guarded, Relaxed);
         }
@@ -5721,6 +5747,33 @@ mod port7_tests {
         // The whole space: each part once.
         assert_eq!(notes.range(0, usize::MAX / 2), want.iter().map(|(&p, &w)| (p, w)).collect::<Vec<_>>());
         assert_eq!(notes.hold(u64::MAX, false).range(0, usize::MAX / 2).len(), want.len());
+    }
+
+    /// Batched parts take each shard once and give the same answers as one
+    /// page at a time, in page order or not.
+    #[test]
+    fn batched_parts_agree_with_one_at_a_time() {
+        const P: usize = 1 << SHARD_SHIFT;
+        let notes = Notes::new();
+        let mut seed = 13;
+        for n in 1..600u64 {
+            let page = rng(&mut seed, 70 * P);
+            let parts = rng(&mut seed, usize::from(WHOLE) + 1) as u16;
+            let mut held = notes.hold(shards_of_pages([page]), true);
+            held.note(page, parts, n);
+        }
+        let mut asked: Vec<(usize, u64)> = (0..2000)
+            .map(|_| {
+                let page = rng(&mut seed, 70 * P);
+                let taken = rng(&mut seed, 600) as u64;
+                (page, taken)
+            })
+            .collect();
+        asked.sort_unstable_by_key(|&(page, _)| page);
+        for pages in [asked.clone(), asked.iter().rev().copied().collect::<Vec<_>>()] {
+            let one: Vec<u16> = pages.iter().map(|&(page, taken)| notes.parts_since(page, taken)).collect();
+            assert_eq!(notes.parts_since_many(&pages), one);
+        }
     }
 
     /// Noted out of order (shared noters' numbers may come in any order): a

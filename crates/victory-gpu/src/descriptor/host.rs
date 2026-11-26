@@ -3232,6 +3232,14 @@ impl HostHeap {
         stamp != 0 && now.wrapping_sub(stamp) & !TABLED_READ <= COPIED_FRAMES
     }
 
+    /// Whether every slot of `count` from `first` on is a draw's table slot
+    /// ([`HostHeap::copied_tabled`]). A whole run of them is left to the draws
+    /// without reading and comparing its records: they are table slots
+    /// whatever they hold, and the draw that reads one makes it.
+    pub(crate) fn copied_tabled_run(&self, first: u32, count: usize, frame: u64) -> bool {
+        count != 0 && self.copied_waits() && (0..count).all(|n| self.copied_tabled(first + n as u32, frame))
+    }
+
     /// New records the title copied into slots `slots` in `frame` wait for
     /// the draw that may read them through a table.
     pub(crate) fn copied_wait(&self, frame: u64, slots: Vec<u32>) {
@@ -6018,6 +6026,22 @@ mod tests {
         // Long after the last table, a write is due at once.
         heap.queue_texture(2, true, false, frame + 3 + TABLED_FRAMES);
         assert_eq!(slots(frame + 3 + TABLED_FRAMES), [2]);
+    }
+
+    #[test]
+    fn a_whole_run_of_table_slots_is_left_to_the_draws() {
+        let Some(heap) = HostHeap::new(false, 8) else {
+            return; // no host GPU
+        };
+        let frame = 100;
+        for slot in 2..6 {
+            heap.tabled_in(slot, true, frame);
+        }
+        assert!(heap.copied_tabled_run(2, 4, frame));
+        assert!(!heap.copied_tabled_run(1, 4, frame));
+        assert!(!heap.copied_tabled_run(2, 5, frame));
+        assert!(!heap.copied_tabled_run(2, 0, frame));
+        assert!(!heap.copied_tabled_run(2, 4, frame + u64::from(COPIED_FRAMES) + 2));
     }
 
     #[test]

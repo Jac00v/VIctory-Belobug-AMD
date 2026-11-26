@@ -2705,6 +2705,50 @@ fn landable(line: &[Option<u64>], completed: u64) -> usize {
 /// 64 KiB piece; the compare hashes the whole piece for each and stores
 /// the hash, so the second of them may find it stored already and not
 /// flag it.
+/// Runs of pieces that can be fetched by one `CopyBufferRegion`: same copy,
+/// the next piece's source starts where the last ended, and its place in the
+/// staging buffer follows on. Each run is its first piece's index, its last
+/// source byte, and the staging offset it starts at.
+fn fetch_runs<T>(copies: &[(T, usize, usize, u64)], key: impl Fn(&T) -> usize) -> Vec<(usize, usize, u64)> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < copies.len() {
+        let first = i;
+        let of = key(&copies[i].0);
+        let from = copies[i].1;
+        let mut to = copies[i].2;
+        let at = copies[i].3;
+        i += 1;
+        while i < copies.len() {
+            let (copy, lo, hi, place) = &copies[i];
+            if key(copy) != of || *lo != to || *place != at + (to - from) as u64 {
+                break;
+            }
+            to = *hi;
+            i += 1;
+        }
+        runs.push((first, to, at));
+    }
+    runs
+}
+
+#[cfg(test)]
+mod fetch_runs_tests {
+    use super::fetch_runs;
+
+    #[test]
+    fn only_adjacent_source_and_staging_runs_are_joined() {
+        let copies = [(1usize, 0, 10, 0), (1, 10, 20, 10), (2, 20, 30, 20), (2, 30, 40, 30), (2, 40, 50, 32)];
+        assert_eq!(fetch_runs(&copies, |key| *key), [(0, 20, 0), (2, 40, 20), (4, 50, 32)]);
+
+        let destination_gap = [(1usize, 0, 10, 0), (1, 10, 20, 11)];
+        assert_eq!(fetch_runs(&destination_gap, |key| *key), [(0, 10, 0), (1, 20, 11)]);
+
+        let source_gap = [(1usize, 0, 10, 0), (1, 11, 20, 10)];
+        assert_eq!(fetch_runs(&source_gap, |key| *key), [(0, 10, 0), (1, 20, 10)]);
+    }
+}
+
 fn flagged_pieces(flags: &[(usize, u32, bool)]) -> Vec<(usize, u32)> {
     let mut pieces: Vec<(usize, u32)> = flags.iter().filter(|f| f.2).map(|f| (f.0, f.1)).collect();
     pieces.sort_unstable();
@@ -4966,8 +5010,10 @@ impl Host {
             (|| -> windows::core::Result<u64> {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
-                for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
-                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
+                let copies = check.as_ref().map_or(&pieces, |c| &c.copies);
+                for (first, to, at) in fetch_runs(copies, |shadow| std::sync::Arc::as_ptr(shadow) as usize) {
+                    let (shadow, lo, _, _) = &copies[first];
+                    list.CopyBufferRegion(&buffer, at, &shadow.buffer, *lo as u64, (to - *lo) as u64);
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];

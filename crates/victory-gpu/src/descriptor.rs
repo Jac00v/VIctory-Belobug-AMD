@@ -481,15 +481,21 @@ pub(crate) fn sync_heaps() {
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
                 let lead = (start + first * step) as usize;
+                let count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first)) as usize;
+                if host.copied_tabled_run(first as u32, count, frame) {
+                    // A draw's whole table: it makes what it reads, and the
+                    // records need not be read or compared here at all.
+                    out.tabled += count as u64;
+                    continue;
+                }
                 let records: &[u8] = if in_place {
                     // Read where they are, each record once, and compared
                     // as it is read (`host::Copied::changes_in_place`).
                     let at = std::time::Instant::now();
-                    let count = (to.saturating_sub(lead) as u64 / step).min(slots.end.saturating_sub(first));
                     changed.clear();
                     // SAFETY: as below; title memory is read by a copy that
                     // fails where a page is not there.
-                    let whole = unsafe { copied.changes_in_place(first as u32, lead as *const u8, count as usize, &mut bits, &mut changed) };
+                    let whole = unsafe { copied.changes_in_place(first as u32, lead as *const u8, count, &mut bits, &mut changed) };
                     out.ns[1] += since(at);
                     // (A run of marked slots is no page; nor does it ask the guards.)
                     if !port || check {
@@ -497,13 +503,13 @@ pub(crate) fn sync_heaps() {
                         out.views += u64::from(crate::watch::guarded(from, to));
                     }
                     out.bytes += (to - from) as u64;
-                    out.looked += count;
+                    out.looked += count as u64;
                     out.short += u64::from(!whole);
                     // What was read of the changed records is in the records
                     // last seen now.
                     // SAFETY: this part's records alone, which nothing else
                     // writes meanwhile.
-                    unsafe { copied.seen(first as u32, count as usize) }
+                    unsafe { copied.seen(first as u32, count) }
                 } else {
                     // The page's records are read through the kernel, into a
                     // copy: a page the title unmaps meanwhile fails the read
@@ -520,15 +526,14 @@ pub(crate) fn sync_heaps() {
                     let Some(records) = page_bytes.get(lead.wrapping_sub(from)..) else {
                         continue;
                     };
-                    let count = (records.len() as u64 / step).min(slots.end.saturating_sub(first));
-                    out.looked += count;
+                    out.looked += count as u64;
                     // Only the records that are not the ones last seen
                     // there (`host::Copied::changes`).
                     changed.clear();
                     let at = std::time::Instant::now();
                     // SAFETY: the parts are ranges of the heap apart from one
                     // another, and only records that lie whole in one are its.
-                    unsafe { copied.changes(first as u32, &records[..(count * step) as usize], &mut changed) };
+                    unsafe { copied.changes(first as u32, &records[..count * step as usize], &mut changed) };
                     out.ns[1] += since(at);
                     records
                 };

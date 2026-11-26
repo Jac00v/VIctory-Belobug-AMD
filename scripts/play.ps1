@@ -4,6 +4,11 @@
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -Fsr4K        PC FidelityFX 4.1.2 at 3840x2160 (quality, balanced or performance)
 # -Build        target\diag (the default, the build all measurements are of) or target\release
+# -Console      series-x (the default) or series-s (1080p profile, about 5 ms faster)
+# -WideThreads  threads for refreshes and landing (default: logical CPUs / 4)
+# -LandThreads  threads that write landed pieces into title memory (default: logical CPUs / 4)
+# -Ports        renderer ports 1, 5, 6 and 7: constants in place, constant buffers read raw,
+#               the guards' shared lock and refresh planning beside the submitter, journal parts
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
@@ -12,6 +17,10 @@ param(
     [switch]$RayTracing,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
+    [ValidateSet('series-x', 'series-s')][string]$Console = 'series-x',
+    [ValidateRange(2, 16)][int]$WideThreads,
+    [ValidateRange(1, 16)][int]$LandThreads,
+    [switch]$Ports,
     [hashtable]$More = @{}
 )
 $settings = @{
@@ -27,6 +36,12 @@ if ($Safe) {
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
+if ($WideThreads) { $settings.VICTORY_WIDE_THREADS = "$WideThreads" }
+if ($LandThreads) { $settings.VICTORY_LAND_THREADS = "$LandThreads" }
+if ($Ports) {
+    $settings.VICTORY_PORT_CONSTANTS = '1'; $settings.VICTORY_PORT_CBV = '1'
+    $settings.VICTORY_PORT_GUARD = '1'; $settings.VICTORY_PORT_JOURNAL = '1'
+}
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
@@ -45,4 +60,4 @@ if ($discarded) {
 }
 $Exe = (Resolve-Path $Exe).Path
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
-try { & $victory run $Exe --execute } finally { Pop-Location }
+try { & $victory run $Exe --console $Console --execute } finally { Pop-Location }
