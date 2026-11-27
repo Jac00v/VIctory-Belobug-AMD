@@ -9382,12 +9382,24 @@ impl Meter {
             let [cpu, gpu] = [0, 1].map(|i| {
                 SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
             });
+            // Capture the raw byte counts before they are divided by the
+            // frame count, so the memory snapshot can sum them over the
+            // 5-second cadence.
+            let copy_up_bytes = PREPARING[1].swap(0, Ordering::Relaxed);
+            let copy_back_bytes = COPY_BACK[1].swap(0, Ordering::Relaxed);
+            #[cfg(feature = "diagnostics")]
+            {
+                crate::copystat::note_copy_up(copy_up_bytes);
+                crate::copystat::note_copy_back(copy_back_bytes);
+            }
             let [copy_ms, copy_mb, texture_ms, texture_mb] = [0, 1, 2, 3].map(|i| {
                 let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
-                PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
+                let raw = if i == 1 { copy_up_bytes } else { PREPARING[i].swap(0, Ordering::Relaxed) };
+                raw as f64 / scale / frames
             });
             let [back_ms, back_mb] = [0, 1].map(|i| {
-                COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
+                let raw = if i == 1 { copy_back_bytes } else { COPY_BACK[i].swap(0, Ordering::Relaxed) };
+                raw as f64 / [1e3, 1e6][i] / frames
             });
             let dropped = crate::draw::take_dropped() as f64 / frames;
             let indirect = crate::list::take_indirect() as f64 / frames;

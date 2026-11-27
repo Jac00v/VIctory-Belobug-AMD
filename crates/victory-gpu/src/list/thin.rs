@@ -29,7 +29,8 @@
 
 use super::*;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::descriptor::RtvRecord;
@@ -137,7 +138,7 @@ impl Front {
         }
         let fresh = held(&WORDS).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
         let words = std::mem::replace(&mut self.words, fresh);
-        CHUNKS.fetch_add(1, Relaxed);
+        COUNT[bank()].0[CHUNKS_SLOT].fetch_add(1, Relaxed);
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push_back(words);
@@ -169,8 +170,35 @@ static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Since the last line of the log: streams handed over; calls translated and
 /// the microseconds that took (all threads), recordings translated, and
 /// recordings let go of in the middle.
-static CHUNKS: AtomicU64 = AtomicU64::new(0);
-static STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+///
+/// These counters are written by several worker threads every frame, so they
+/// are kept in per-thread, cache-line-aligned banks to avoid false sharing on
+/// the hot translation path. The frame-rate line reads them by summing all
+/// banks and resetting each slot, exactly as the old single counters did.
+#[repr(align(64))]
+struct Bank<const N: usize>([AtomicU64; N]);
+
+const BANKS: usize = 32;
+const CALLS_SLOT: usize = 0;
+const US_SLOT: usize = 1;
+const LISTS_SLOT: usize = 2;
+const LEFT_SLOT: usize = 3;
+const CHUNKS_SLOT: usize = 4;
+static COUNT: [Bank<5>; BANKS] = [const { Bank([const { AtomicU64::new(0) }; 5]) }; BANKS];
+
+/// This thread's bank index.
+#[inline]
+fn bank() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local!(static MINE: Cell<usize> = const { Cell::new(usize::MAX) });
+    MINE.try_with(|mine| {
+        if mine.get() == usize::MAX {
+            mine.set(NEXT.fetch_add(1, Relaxed) % BANKS);
+        }
+        mine.get()
+    })
+    .unwrap_or(0)
+}
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -249,8 +277,9 @@ impl Recording {
             };
             let began = std::time::Instant::now();
             let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
-            STATS[0].fetch_add(calls, Relaxed);
-            STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+            let bank = bank();
+            COUNT[bank].0[CALLS_SLOT].fetch_add(calls, Relaxed);
+            COUNT[bank].0[US_SLOT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
             let mut inner = held(&self.inner);
             inner.kept.push(chunk);
             if closed {
@@ -260,7 +289,7 @@ impl Recording {
                 self.moved.notify_all();
                 drop(inner);
                 give_back(kept);
-                STATS[2].fetch_add(1, Relaxed);
+                COUNT[bank].0[LISTS_SLOT].fetch_add(1, Relaxed);
                 crate::queue::line_moved();
             }
         }

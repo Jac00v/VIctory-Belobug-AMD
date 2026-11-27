@@ -378,7 +378,9 @@ pub(crate) struct State {
     graphics: Vec<Root>,
     compute: Vec<Root>,
     vertex: [VertexView; 32],
+    vertex_shadows: [Option<(u64, u32, std::sync::Arc<crate::shadow::Shadow>)>; 32],
     index: IndexView,
+    index_shadow: Option<(u64, u32, std::sync::Arc<crate::shadow::Shadow>)>,
     /// Bound render target and depth resources, for their host states.
     targets: Vec<usize>,
     depth: usize,
@@ -1095,20 +1097,30 @@ impl State {
 
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
         for (i, v) in views.iter().enumerate() {
-            if let Some(slot) = self.vertex.get_mut(start as usize + i) {
+            let idx = start as usize + i;
+            if let Some(slot) = self.vertex.get_mut(idx) {
                 *slot = *v;
+                self.vertex_shadows[idx] = None;
             }
         }
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
-        for slot in self.vertex.iter_mut().skip(start as usize).take(count as usize) {
+        for (slot, cached) in self
+            .vertex
+            .iter_mut()
+            .zip(self.vertex_shadows.iter_mut())
+            .skip(start as usize)
+            .take(count as usize)
+        {
             *slot = VertexView::default();
+            *cached = None;
         }
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
         self.index = view.copied().unwrap_or_default();
+        self.index_shadow = None;
     }
 
     /// Render targets and depth, set on the host list at once, unless it has
@@ -1473,10 +1485,18 @@ impl State {
             if v.address == 0 || v.size == 0 {
                 continue;
             }
-            let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
-                continue;
+            let shadow = match &self.vertex_shadows[slot] {
+                Some((a, s, shadow)) if *a == v.address && *s == v.size => shadow,
+                _ => {
+                    let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
+                        continue;
+                    };
+                    shadow.refresh(list, v.address, u64::from(v.size));
+                    self.vertex_shadows[slot].insert((v.address, v.size, shadow))
+                        .2
+                        .as_ref()
+                }
             };
-            shadow.refresh(list, v.address, u64::from(v.size));
             *view = D3D12_VERTEX_BUFFER_VIEW {
                 BufferLocation: shadow.gpu(v.address),
                 SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),
@@ -1491,10 +1511,16 @@ impl State {
         }
         if indexed {
             let v = self.index;
-            let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
-                return false;
+            let shadow = match &self.index_shadow {
+                Some((a, s, shadow)) if *a == v.address && *s == v.size => shadow,
+                _ => {
+                    let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
+                        return false;
+                    };
+                    shadow.refresh(list, v.address, u64::from(v.size));
+                    self.index_shadow.insert((v.address, v.size, shadow)).2.as_ref()
+                }
             };
-            shadow.refresh(list, v.address, u64::from(v.size));
             let view = D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: shadow.gpu(v.address),
                 SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),

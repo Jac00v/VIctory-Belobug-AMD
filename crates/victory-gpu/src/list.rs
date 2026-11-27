@@ -11,6 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::mem::offset_of;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use crate::object::{
     self, ALLOCATOR, E_INVALIDARG, HRESULT, Iid, LIST, Object, S_OK, Table, This, guid,
@@ -1921,7 +1922,7 @@ extern "system" fn execute_indirect(
     if ran {
         return;
     }
-    INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    COUNT[bank()].0[INDIRECT_SLOT].fetch_add(1, Relaxed);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&(signature as usize)) {
@@ -1937,26 +1938,58 @@ extern "system" fn execute_indirect(
     }
 }
 
-/// Indirect executions dropped since the last call.
-pub(crate) fn take_indirect() -> u64 {
-    INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
+// Per-thread, cache-line-separated banks for the three hot list counters so
+// the recording threads do not invalidate each other's cache lines on every
+// `fetch_add` (false sharing). The values are summed where the frame-rate line
+// reads them, preserving the old reset-at-read semantics.
+#[repr(align(64))]
+struct Bank<const N: usize>([AtomicU64; N]);
+
+const BANKS: usize = 32;
+const DRAW_SLOT: usize = 0;
+const DISPATCH_SLOT: usize = 1;
+const INDIRECT_SLOT: usize = 2;
+static COUNT: [Bank<3>; BANKS] = [const { Bank([const { AtomicU64::new(0) }; 3]) }; BANKS];
+
+/// This thread's bank index.
+#[inline]
+fn bank() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local!(static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) });
+    MINE.try_with(|mine| {
+        if mine.get() == usize::MAX {
+            mine.set(NEXT.fetch_add(1, Relaxed) % BANKS);
+        }
+        mine.get()
+    })
+    .unwrap_or(0)
 }
-static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_draw() {
+    COUNT[bank()].0[DRAW_SLOT].fetch_add(1, Relaxed);
+}
+
 fn count_dispatch() {
-    DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    COUNT[bank()].0[DISPATCH_SLOT].fetch_add(1, Relaxed);
 }
+
 #[cfg(not(windows))]
 extern "system" fn dispatch(_: This) {
     count_dispatch();
 }
-static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Indirect executions dropped since the last call.
+pub(crate) fn take_indirect() -> u64 {
+    COUNT.iter().map(|b| b.0[INDIRECT_SLOT].swap(0, Relaxed)).sum()
+}
 
 /// Draws (any kind, mesh and indirect included) and compute dispatches
 /// recorded since the last call.
 pub(crate) fn take_counts() -> (u64, u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    (DRAWS.swap(0, Relaxed), DISPATCHES.swap(0, Relaxed))
+    (
+        COUNT.iter().map(|b| b.0[DRAW_SLOT].swap(0, Relaxed)).sum(),
+        COUNT.iter().map(|b| b.0[DISPATCH_SLOT].swap(0, Relaxed)).sum(),
+    )
 }
 
 /// A GPU wait for a memory value: the list's commands after it run when

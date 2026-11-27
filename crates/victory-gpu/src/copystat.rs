@@ -175,6 +175,26 @@ fn taken(i: usize) -> u64 {
     COUNT.iter().map(|b| b.0[i].swap(0, Relaxed)).sum()
 }
 
+/// Bytes actually copied up to host/card memory this second, accumulated
+/// into the 5-second memory snapshot ([`log_memory_snapshot`]).
+static COPY_UP_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Bytes actually written back to title memory this second, accumulated
+/// into the 5-second memory snapshot ([`log_memory_snapshot`]).
+static COPY_BACK_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Note `bytes` actually copied up this second; consumed by
+/// [`log_memory_snapshot`].
+pub(crate) fn note_copy_up(bytes: u64) {
+    COPY_UP_BYTES.fetch_add(bytes, Relaxed);
+}
+
+/// Note `bytes` actually written back to title memory this second;
+/// consumed by [`log_memory_snapshot`].
+pub(crate) fn note_copy_back(bytes: u64) {
+    COPY_BACK_BYTES.fetch_add(bytes, Relaxed);
+}
+
 /// How copies run: 0 guarded (as always), 1 plain, 2 not at all.
 pub(crate) fn mode() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
@@ -566,6 +586,17 @@ mod own_tests {
     }
 }
 
+#[cfg(test)]
+mod snapshot_tests {
+    /// The MB helper used by the snapshot line scales bytes to MiB.
+    #[test]
+    fn megabytes_scale_to_one_decimal_place() {
+        assert_eq!(super::mb(0), 0.0);
+        assert!((super::mb(1 << 20) - 1.0).abs() < f64::EPSILON);
+        assert!((super::mb((1.5 * (1 << 20) as f64) as u64) - 1.5).abs() < 1e-9);
+    }
+}
+
 /// The process's memory in bytes: in physical memory, and committed
 /// (private bytes).
 pub(crate) fn process_memory() -> (u64, u64) {
@@ -616,6 +647,136 @@ fn memory_map() -> u64 {
 fn memory_categories() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("VICTORY_MEMORY_CATEGORIES"))
+}
+
+/// Whether to print the one-line memory snapshot for automated collection.
+/// Off by default (`VICTORY_MEMORY_SNAPSHOT=1`).
+fn memory_snapshot() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_MEMORY_SNAPSHOT"))
+}
+
+/// Bytes to MiB as a `f64`, so snapshot values can be logged with one
+/// decimal place.
+fn mb(bytes: u64) -> f64 {
+    bytes as f64 / (1 << 20) as f64
+}
+
+/// Logs a single, machine-parseable line with the memory state at the
+/// 5-second meter cadence. Gated by `VICTORY_MEMORY_SNAPSHOT=1`; without
+/// it this function does nothing and costs only the env check.
+///
+/// The counters are read before the frame-rate line resets them, so the
+/// fields that are per-interval (`copy_up_mb`, `copy_back_mb`, `whole_mb`,
+/// `alloc_count`, `alloc_bytes_mb`) are the deltas since the last snapshot.
+///
+/// Field semantics, verified against the sources used by [`log_memory`]:
+/// - `priv_mb`/`ws_mb`: process private bytes / working set from
+///   [`process_memory`].
+/// - `free_phys_mb`/`commit_left_mb`: free physical RAM / pagefile headroom
+///   from [`system_memory`].
+/// - `vram_budget_mb`/`vram_used_mb`/`vram_shared_mb`: local budget, local
+///   current usage, non-local current usage from [`Host::video_memory`].
+/// - `copies`/`copies_mb`: alive host copies of title memory and their bytes
+///   ([`crate::shadow::memory`]).
+/// - `windows`/`windows_mb`: windows outside buffers and their bytes (also
+///   from [`crate::shadow::memory`]).
+/// - `snapshot`/`snapshot_mb`: kept snapshot buffers and the bytes they
+///   reserve (also from [`crate::shadow::memory`]).
+/// - `staging`/`staging_mb`: alive texture staging buffers and their bytes
+///   ([`crate::texture::memory`]).
+/// - `host_tex`/`host_tex_mb`: host textures alive and their bytes
+///   ([`crate::resource::HOST_TEXTURES`]).
+/// - `placed_tex`: textures placed in title memory that have a resource of
+///   ours ([`crate::resource::placed_textures`]).
+/// - `made_upload/shared/card`: cumulative buffers made since the start in
+///   the upload heap, shared CPU/GPU heap and card-local heap
+///   ([`crate::host::MADE`], layout `[count, bytes]` × 3).
+/// - `copy_up_mb`: bytes actually copied up to host/card memory this
+///   interval, accumulated from the per-second `PREPARING[1]` counter
+///   (the frame-rate line's "copies ... MB").
+/// - `copy_back_mb`: bytes actually written back to title memory this
+///   interval, accumulated from the per-second `COPY_BACK[1]` counter
+///   (the frame-rate line's "copying back ... MB").
+/// - `whole_mb`: bytes copied whole because their memory is neither
+///   write-watched nor a view (`C::WholeBytes`, from [`Shadow::update_free`]).
+///   This is a true byte count and can legitimately be 0 when the in-place
+///   or card-buffer paths avoid unwatched copies.
+/// - `alloc_count`/`alloc_bytes_mb`: net allocation delta from our own
+///   size-class banks ([`OWN`]) since the previous snapshot.
+pub(crate) fn log_memory_snapshot(frames: f64) {
+    if !memory_snapshot() {
+        return;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    static PREV_OWN: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+    let seq = SEQ.fetch_add(1, Relaxed);
+    let t_ms = crate::host::now_ms();
+    let (working, private) = process_memory();
+    let (free, left) = system_memory();
+    let copies = crate::shadow::memory();
+    let staged = crate::texture::memory();
+    let textures = [0, 1].map(|i| crate::resource::HOST_TEXTURES[i].load(Relaxed));
+    let made: Vec<u64> = crate::host::MADE.iter().map(|m| m.load(Relaxed)).collect();
+    let card = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .unwrap_or_default();
+
+    // Read these before the frame-rate line resets the counters.
+    let copy_up_bytes = COPY_UP_BYTES.swap(0, Relaxed);
+    let copy_back_bytes = COPY_BACK_BYTES.swap(0, Relaxed);
+    let whole_bytes = peek(C::WholeBytes);
+
+    let own_bytes: u64 = (0..4).map(owned).sum();
+    let own_blocks: u64 = (4..8).map(owned).sum();
+    let (prev_bytes, prev_blocks) = *PREV_OWN.lock().unwrap_or_else(|e| e.into_inner());
+    let alloc_count = own_blocks.saturating_sub(prev_blocks);
+    let alloc_bytes = own_bytes.saturating_sub(prev_bytes);
+    *PREV_OWN.lock().unwrap_or_else(|e| e.into_inner()) = (own_bytes, own_blocks);
+
+    let line = format!(
+        "mem_snapshot seq={seq} t_ms={t_ms} frames={frames:.0} \
+         priv_mb={:.1} ws_mb={:.1} free_phys_mb={:.1} commit_left_mb={:.1} \
+         vram_budget_mb={:.1} vram_used_mb={:.1} vram_shared_mb={:.1} \
+         copies={} copies_mb={:.1} windows={} windows_mb={:.1} snapshot={} snapshot_mb={:.1} \
+         staging={} staging_mb={:.1} host_tex={} host_tex_mb={:.1} placed_tex={} \
+         made_upload={} made_upload_mb={:.1} made_shared={} made_shared_mb={:.1} \
+         made_card={} made_card_mb={:.1} copy_up_mb={:.1} copy_back_mb={:.1} whole_mb={:.1} \
+         alloc_count={} alloc_bytes_mb={:.1}",
+        mb(private),
+        mb(working),
+        mb(free),
+        mb(left),
+        mb(card[0]),
+        mb(card[1]),
+        mb(card[3]),
+        copies[0],
+        mb(copies[1]),
+        copies[2],
+        mb(copies[3]),
+        copies[4],
+        mb(copies[5]),
+        staged[0],
+        mb(staged[1]),
+        textures[0],
+        mb(textures[1]),
+        crate::resource::placed_textures(),
+        made[0],
+        mb(made[1]),
+        made[2],
+        mb(made[3]),
+        made[4],
+        mb(made[5]),
+        mb(copy_up_bytes),
+        mb(copy_back_bytes),
+        mb(whole_bytes),
+        alloc_count,
+        mb(alloc_bytes),
+    );
+    tracing::info!("{line}");
 }
 
 /// Asks which of the pages in `asked` (address, answer) are in physical
@@ -1261,6 +1422,9 @@ fn page_faults() -> u64 {
 /// second or more: a 4 s frame after an unlogged 4 s frame showed two
 /// frames' counts as one's).
 pub(crate) fn log(frames: f64) {
+    // The single-line snapshot must read the interval counters before they
+    // are reset below.
+    log_memory_snapshot(frames);
     let counted = taken(C::Frames as usize);
     let frames = if counted > 0 { counted as f64 } else { frames };
     static FAULTS: AtomicU64 = AtomicU64::new(0);
