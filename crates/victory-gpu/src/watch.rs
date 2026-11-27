@@ -56,7 +56,21 @@ fn parts_on() -> bool {
 
 impl Shard {
     const fn new() -> Shard {
-        Shard { written: BTreeMap::new(), parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()) }
+        Shard { written: Vec::new(), parts: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()) }
+    }
+
+    /// The asking that last found `page` written, or 0; for tests.
+    #[cfg(test)]
+    fn written_get(&self, page: usize) -> u64 {
+        let i = self.written.partition_point(|&(p, _)| p < page);
+        (i < self.written.len() && self.written[i].0 == page).then(|| self.written[i].1).unwrap_or(0)
+    }
+
+    /// The entries of `written` whose pages are in `[from, to)`, in order.
+    fn written_range(&self, from: usize, to: usize) -> &[(usize, u64)] {
+        let start = self.written.partition_point(|&(p, _)| p < from);
+        let end = self.written.partition_point(|&(p, _)| p < to);
+        &self.written[start..end]
     }
 
     /// Page `page` was found written by asking `now`: the parts in `parts`
@@ -67,8 +81,20 @@ impl Shard {
     /// (renderer port #7) another asking with a higher number may have
     /// noted it first.
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
-        let before = self.written.get(&page).copied().unwrap_or(0);
-        self.written.insert(page, before.max(now));
+        let i = self.written.partition_point(|&(p, _)| p < page);
+        let before = if i < self.written.len() && self.written[i].0 == page {
+            self.written[i].1
+        } else {
+            0
+        };
+        let after = before.max(now);
+        if after == before {
+            // Already present with a value >= now; nothing to change.
+        } else if i < self.written.len() && self.written[i].0 == page {
+            self.written[i].1 = after;
+        } else {
+            self.written.insert(i, (page, after));
+        }
         if parts == WHOLE || !parts_on() {
             if now >= before {
                 self.parts.remove(&page);
@@ -131,8 +157,11 @@ struct Notes([RwLock<Shard>; SHARDS]);
 
 /// A part of [`Notes`].
 struct Shard {
-    /// Page number → the asking that last found it written.
-    written: BTreeMap<usize, u64>,
+    /// Page number → the asking that last found it written, kept as a flat
+    /// sorted Vec instead of a BTreeMap so the hot refresh path walks
+    /// contiguous memory friendly to the large L3 cache on X3D chips.
+    /// Per-shard maps are small, so the O(n) insert shift is cheap.
+    written: Vec<(usize, u64)>,
     /// The same for each of a page's sixteen parts ([`KERNEL_PAGE`]), where
     /// the parts are known ([`parts_on`]); a page that is not here was
     /// written whole, as far as anyone knows.
@@ -198,12 +227,12 @@ impl Notes {
         match pieces(first, last) {
             Some(pieces) => pieces.into_iter().all(|(from, to)| {
                 let s = self.read(shard_of(from));
-                s.written.range(from..to).all(|(&p, &w)| each(p, w))
+                s.written_range(from, to).iter().all(|&(p, w)| each(p, w))
             }),
             None => {
                 let mut all: Vec<(usize, u64)> = Vec::new();
                 for shard in 0..SHARDS {
-                    all.extend(self.read(shard).written.range(first..last).map(|(&p, &w)| (p, w)));
+                    all.extend(self.read(shard).written_range(first, last).iter().copied());
                 }
                 all.sort_unstable();
                 all.into_iter().all(|(p, w)| each(p, w))
@@ -295,13 +324,13 @@ impl Held<'_> {
         match pieces(first, last) {
             Some(pieces) => pieces
                 .into_iter()
-                .flat_map(|(from, to)| self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)))
+                .flat_map(|(from, to)| self.shard(from).written_range(from, to).iter().copied())
                 .collect(),
             None => {
                 let all = if self.write.is_empty() {
-                    self.read.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                    self.read.iter().flat_map(|s| s.written_range(first, last).iter().copied()).collect::<Vec<_>>()
                 } else {
-                    self.write.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                    self.write.iter().flat_map(|s| s.written_range(first, last).iter().copied()).collect::<Vec<_>>()
                 };
                 let mut all = all;
                 all.sort_unstable();
@@ -5783,7 +5812,7 @@ mod port7_tests {
         let mut s = Shard::new();
         assert_eq!(s.note(3, WHOLE, 9), 0);
         assert_eq!(s.note(3, 0b11, 5), 9);
-        assert_eq!(s.written[&3], 9);
+        assert_eq!(s.written_get(3), 9);
         assert_eq!(s.parts_since(3, 8), WHOLE, "all of it at 9");
         assert_eq!(s.note(3, 0b100, 12), 9);
         assert_eq!(s.parts_since(3, 9), 0b100);
@@ -5791,7 +5820,7 @@ mod port7_tests {
         assert_eq!(s.note(3, WHOLE, 10), 12);
         assert_eq!(s.parts_since(3, 10), 0b100);
         assert_eq!(s.parts_since(3, 9), WHOLE);
-        assert_eq!(s.written[&3], 12);
+        assert_eq!(s.written_get(3), 12);
     }
 
     /// Many threads note pages (holding their parts for writing, a number

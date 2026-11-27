@@ -1864,10 +1864,6 @@ mod state {
     pub(super) use super::ignored_state as viewports;
 }
 
-fn count_draw() {
-    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// Draws of the kinds the host does not run yet (indirect, mesh), and
 /// dispatches, counted per frame for the log.
 /// shortcut: dropped until their shaders translate (decision 0007).

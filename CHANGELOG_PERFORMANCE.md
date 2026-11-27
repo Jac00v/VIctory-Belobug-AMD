@@ -67,6 +67,38 @@ with the audit record.
 - Conclusion: kept; needs one re-run to confirm the field now reports ~GB/5 s
   scale, not TB.
 
+### 2026-11-27 — bank the hot draw-recording counters (false sharing)
+
+- What: `list.rs` `DRAWS`/`DISPATCHES`/`INDIRECT` and `list/thin.rs`
+  `CHUNKS`/`STATS` were single `AtomicU64` globals written by all recording /
+  worker threads every frame (cache-line ping-pong). They are now per-thread
+  `#[repr(align(64))]` banks (32 banks, thread-local index) summed at read time,
+  preserving the exact reset-at-read values.
+- Reason: eliminate cross-core false sharing on the ~50k-list-calls/frame
+  recording path (the first L3-cache-hygiene change for the 5800X3D).
+- Source: `list.rs`, `list/thin.rs`.
+- Test: `cargo check -p victory-gpu` passes; `cargo test -p victory-gpu --lib`
+  390 passed.
+- Conclusion: kept. No benchmark yet (need a before/after run to confirm the
+  magnitude).
+
+### 2026-11-27 — flatten the write-watch journal's page map (L3 cache)
+
+- What: `Shard.written` in `watch.rs` was a `BTreeMap<usize, u64>` (page →
+  ask number) looked up ~10k times/frame on the refresh path; its heap-scattered
+  tree nodes miss the 96 MB L3. It is now a flat, sorted `Vec<(usize, u64)>` with
+  `partition_point` binary search, preserving "notes only go up" and page-order
+  range queries exactly.
+- Reason: utilise the 5800X3D's large L3 by walking contiguous memory instead
+  of pointer-chasing tree nodes on the hot refresh path.
+- Source: `crates/victory-gpu/src/watch.rs` only.
+- Test: `cargo test -p victory-gpu --lib watch::` 49 passed; full lib 390
+  passed (also single-threaded). (An occasional parallel-test failure in
+  `watch::port7_tests::no_write_is_lost_with_port_7` is pre-existing shared-global
+  isolation, reproduced on the unmodified file — not a regression.)
+- Conclusion: kept. Correctness-preserving; the L3 effect needs a before/after
+  run to measure.
+
 ## Template for future entries
 
 ```
