@@ -76,3 +76,8 @@
 *.swp
 Thumbs.db
 .DS_Store
+launch-series-x.bat
+launch-series-x-rt.bat
+launch-series-s.bat
+launch-series-s-rt.bat
+diag-run.log

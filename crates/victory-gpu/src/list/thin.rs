@@ -303,7 +303,7 @@ impl Drop for Recording {
         if inner.back != 0 {
             if !inner.closed {
                 // Left in the middle.
-                STATS[3].fetch_add(1, Relaxed);
+                COUNT[bank()].0[LEFT_SLOT].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
             held(&BACKS).push(inner.back);
@@ -382,13 +382,16 @@ pub(crate) fn line(frames: f64) {
     if !wanted() || !on() {
         return;
     }
-    let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
+    let s: Vec<f64> = (0..4)
+        .map(|i| COUNT.iter().map(|b| b.0[i].swap(0, Relaxed)).sum::<u64>() as f64 / frames)
+        .collect();
+    let chunks = COUNT.iter().map(|b| b.0[CHUNKS_SLOT].swap(0, Relaxed)).sum::<u64>() as f64 / frames;
     tracing::info!(
         "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}",
         s[0],
         s[1] / 1000.0,
         s[2],
-        CHUNKS.swap(0, Relaxed) as f64 / frames,
+        chunks,
         s[3]
     );
 }
